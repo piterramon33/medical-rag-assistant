@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "medrag"
+version = "0.1.0"
+description = "Medical RAG assistant: evidence-based answers from clinical guidelines, research papers and treatment protocols, with citations and confidence scoring."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "piterramon33" }]
+keywords = ["rag", "retrieval-augmented-generation", "medical", "clinical-guidelines", "citations"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Healthcare Industry",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+]
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2.7",
+    "pypdf>=5.0",
+]
+
+[project.optional-dependencies]
+# Claude-backed answer synthesis with native citations.
+llm = ["anthropic>=2.14"]
+# Local dense embeddings for semantic retrieval (needs an onnxruntime wheel for your Python).
+dense = ["fastembed>=0.8"]
+dev = ["pytest>=8.0", "httpx>=0.27", "anthropic>=2.14"]
+
+[project.scripts]
+medrag = "medrag.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/medrag"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
