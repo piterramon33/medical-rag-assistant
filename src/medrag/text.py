@@ -86,7 +86,7 @@ QUERY_FILLER = frozenset(
     recommend recommended recommendation best current currently according tell explain describe
     please give list mean say said state stated advise advised advice suggest suggested per
     guideline guidance evidence patient adult give given giving quickly soon fast often much
-    many long usually typically generally need needed use used using get make made take taken
+    many usually typically generally need needed use used using get make made take taken
     offer offered
     """.split()
 )

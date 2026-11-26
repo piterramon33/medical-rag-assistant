@@ -28,3 +28,19 @@ jobs:
         run: |
           medrag ingest data/sample_corpus
           medrag ask "Which vasopressor is first-line in septic shock?"
+
+  core-install:
+    # The Claude SDK is an optional extra: the offline path must work without it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install without extras
+        run: pip install -e .
+      - name: Offline smoke test
+        run: |
+          python -c "import importlib.util as u; assert u.find_spec('anthropic') is None"
+          medrag ingest data/sample_corpus
+          medrag ask "Which vasopressor is first-line in septic shock?"
