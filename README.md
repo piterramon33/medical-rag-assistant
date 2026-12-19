@@ -150,6 +150,55 @@ because no model has checked that the excerpts answer the question.
 These weights and thresholds are starting points. Before relying on the labels, run a set of
 questions with known answers from your own library and adjust them in `confidence.py`.
 
+## Languages
+
+English and Spanish are supported. Each document is read in its own language, taken from
+`language:` in its front matter or detected from its text, and each question is read in the
+language it is written in. Text is accent-folded ("presión" = "presion"), then normalized
+with that language's rules: English folds plurals; Spanish uses a light stemmer for plurals,
+gender and the infinitive ending ("antibióticos" = "antibiótico", "controlar" = "controle").
+Spanish clinical abbreviations are spelled out at query time (`HTA`, `PA`, `PAM`, `DM2`,
+`ERC`, `IC`, `EPOC`, `ATB`, `IECA`, ...). Claude answers in the question's language, and the
+no-evidence message and the disclaimer follow it.
+
+Measured offline (extractive mode) with
+[rag-evaluation-dashboard](https://github.com/piterramon33/rag-evaluation-dashboard) on the
+Spanish demo library and its 38-question golden set (`eval/golden_set_es.jsonl`), before and
+after Spanish support:
+
+| Spanish golden set | Before | After |
+|---|---|---|
+| Answerable questions answered | 59.4% | **87.5%** |
+| Questions passed (gold passage + key facts) | 50.0% | **65.8%** |
+| Key facts stated | 42.2% | **64.1%** |
+| Abstention accuracy | 65.8% | **86.8%** |
+| Abbreviation questions passed | 16.7% | **83.3%** |
+| Unanswerable questions refused | 100.0% | 83.3% |
+| Recall @5 | 93.8% | 93.8% |
+| Recall @3 | 89.1% | 85.9% |
+
+On that project's English golden set (81 questions) nothing moved: every answer and every
+retrieved passage is identical before and after (recall@5 92.3%, MRR 83.0%, 64.2% passed).
+Both sets are small and were written alongside the demo documents, so read the numbers as a
+regression check, not as accuracy on real clinical questions.
+
+Ten Spanish questions were fixed and four regressed. Two regressions come from abbreviation
+expansion weighing too much: `IECA` spells out to four extra search terms that pull excerpt selection
+toward the first-line drug paragraph. One is an out-of-scope question ("vacunas en adultos
+mayores") that is answered because "mayores" matches "mayor mortalidad" while "vacunas"
+appears nowhere. One is an extractive-mode limit: it quotes a related sentence that does not
+name the drugs asked about.
+
+To reproduce, clone rag-evaluation-dashboard beside this repository. Do not `pip install` it
+in the same environment: it bundles its own copy of `medrag`. Put this repository's `src`
+first on the path instead (on Windows, separate the two with `;`):
+
+```bash
+export PYTHONPATH=src:../rag-evaluation-dashboard/src
+python -m rageval.cli validate --golden eval/golden_set_es.jsonl --corpus data/sample_corpus_es
+python -m rageval.cli run --golden eval/golden_set_es.jsonl --set corpus=data/sample_corpus_es
+```
+
 ## Adding your own documents
 
 Put files in a folder and run `medrag ingest <folder>`. Markdown and text files can open
