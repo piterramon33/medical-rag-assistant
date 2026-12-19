@@ -16,7 +16,7 @@ from typing import Any, Protocol
 
 from .confidence import document_quality
 from .models import DraftStatement, GenerationResult, RetrievedChunk
-from .text import query_terms, split_sentences, tokenize, word_count
+from .text import detect_language, query_terms, split_sentences, tokenize, word_count
 
 try:  # Optional dependency: only the Claude generator needs it.
     import anthropic
@@ -44,8 +44,11 @@ one statement. Name material gaps: populations, settings or parts of the questio
 passages do not cover.
 
 If the passages do not contain enough to answer the question, begin your reply with the exact \
-line INSUFFICIENT EVIDENCE and then say in a sentence or two what is missing. A partial answer \
-with the gap named is better than a guess.
+line INSUFFICIENT EVIDENCE (in English, whatever language you answer in) and then say in a \
+sentence or two what is missing. A partial answer with the gap named is better than a guess.
+
+Answer in the language the question is written in, even when the passages are in another \
+language, and keep drug names, doses and units exactly as the source gives them.
 
 Write for a busy clinician: lead with the direct answer, then the supporting detail, in a few \
 short paragraphs or a brief list. Do not add a disclaimer or a reference list; the application \
@@ -105,7 +108,11 @@ class ExtractiveGenerator:
         retrieved: list[RetrievedChunk],
         term_weights: dict[str, float] | None = None,
     ) -> GenerationResult:
-        weights = term_weights or {term: 1.0 for term in query_terms(question)}
+        if term_weights:
+            weights = term_weights
+        else:
+            terms = query_terms(question, detect_language(question))
+            weights = {term: 1.0 for term in terms}
         total = sum(weights.values()) or 1.0
         best_coverage = max((item.query_coverage for item in retrieved), default=0.0)
         eligible = [
@@ -122,7 +129,7 @@ class ExtractiveGenerator:
         candidates: list[tuple[float, int, int, str, str]] = []
         for rank, item in eligible:
             for position, sentence in enumerate(_chunk_sentences(item.chunk.text)):
-                tokens = set(tokenize(sentence))
+                tokens = set(tokenize(sentence, language=item.document.language))
                 score = sum(w for term, w in weights.items() if term in tokens) / total
                 if score < self.min_sentence_match or word_count(sentence) < 5:
                     continue
@@ -274,6 +281,8 @@ class ClaudeGenerator:
                 generator=self.name,
                 abstained=True,
                 warnings=["The model declined to answer this question."],
+                model=getattr(message, "model", None),
+                usage=_usage_counts(message),
             )
         if message.stop_reason == "max_tokens":
             warnings.append("The answer was cut off at the output limit and may be incomplete.")
@@ -300,5 +309,27 @@ class ClaudeGenerator:
         full_text = "".join(s.text for s in statements).lstrip()
         abstained = full_text.upper().startswith(INSUFFICIENT_MARKER)
         return GenerationResult(
-            statements=statements, generator=self.name, abstained=abstained, warnings=warnings
+            statements=statements,
+            generator=self.name,
+            abstained=abstained,
+            warnings=warnings,
+            model=getattr(message, "model", None),
+            usage=_usage_counts(message),
         )
+
+
+_USAGE_FIELDS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+)
+
+
+def _usage_counts(message: Any) -> dict[str, int]:
+    """Token counts from the API's ``usage`` block, so cost is computed from what was billed."""
+    usage = getattr(message, "usage", None)
+    if usage is None:
+        return {}
+    counts = {name: getattr(usage, name, None) for name in _USAGE_FIELDS}
+    return {name: int(value) for name, value in counts.items() if isinstance(value, int)}

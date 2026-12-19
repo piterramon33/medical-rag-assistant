@@ -14,7 +14,7 @@ from pathlib import Path
 from .embeddings import Embedder
 from .index import CorpusIndex
 from .models import DocType, RetrievedChunk
-from .text import abbreviations_in, query_terms, tokenize
+from .text import ENGLISH, abbreviations_in, detect_language, query_terms, tokenize
 
 
 class BM25Index:
@@ -133,12 +133,17 @@ class HybridRetriever:
         document_terms: dict[str, set[str]] = defaultdict(set)
         for chunk in index.chunks:
             document = index.documents[chunk.doc_id]
-            tokens = tokenize(chunk.text)
-            tokens += tokenize(chunk.section or "") + tokenize(document.title)
+            language = document.language
+            tokens = tokenize(chunk.text, language=language)
+            tokens += tokenize(chunk.section or "", language=language)
+            tokens += tokenize(document.title, language=language)
             token_lists.append(tokens)
             self._token_sets.append(frozenset(tokens))
             document_terms[chunk.doc_id].update(tokens)
         self.bm25 = BM25Index(token_lists)
+        # A question that gives no language signal is read in the library's main language.
+        languages = Counter(d.language for d in index.documents.values())
+        self.default_language = languages.most_common(1)[0][0] if languages else ENGLISH
         # In how many source documents each term appears. Chunk-level frequency would
         # make a term look common just because one long document is about it.
         self._document_terms = document_terms
@@ -152,7 +157,11 @@ class HybridRetriever:
             else None
         )
 
-    def term_weights(self, query: str) -> dict[str, float]:
+    def query_language(self, query: str) -> str:
+        """The language a question is read in: detected, else the library's main language."""
+        return detect_language(query, default=self.default_language)
+
+    def term_weights(self, query: str, language: str | None = None) -> dict[str, float]:
         """How much each content term of the query matters when judging coverage.
 
         Weights are inverse document frequencies over source documents, so the term
@@ -161,9 +170,10 @@ class HybridRetriever:
         down, not enough for one unusual word to outweigh every match. An abbreviation
         that was spelled out and is itself absent from the corpus is not counted.
         """
-        spelled_out = abbreviations_in(query)
+        language = language or self.query_language(query)
+        spelled_out = abbreviations_in(query, language)
         weights: dict[str, float] = {}
-        for term in query_terms(query):
+        for term in query_terms(query, language):
             frequency = self._document_frequency.get(term, 0)
             if frequency == 0 and term in spelled_out:
                 continue
@@ -196,8 +206,9 @@ class HybridRetriever:
         min_year: int | None = None,
         candidates: int = 30,
         max_per_document: int = 3,
+        language: str | None = None,
     ) -> list[RetrievedChunk]:
-        weights = self.term_weights(query)
+        weights = self.term_weights(query, language)
         if not self.index.chunks or not weights:
             return []
         allowed = self._allowed(set(doc_types) if doc_types else None, min_year)

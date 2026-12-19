@@ -23,6 +23,9 @@ the passage that supports it, and every answer carries a confidence score you ca
 - **Scores confidence** from four measurable signals, shown with the answer.
 - **Abstains** when the library does not cover the question, and says which terms it could
   not find.
+- **Works in English and Spanish.** Each document and each question is read in its own
+  language, with accent folding, a Spanish stemmer and Spanish clinical abbreviations
+  (`HTA`, `DM2`, `PAM`, `ERC`, ...). See [Languages](#languages).
 - Ships a **CLI**, an **HTTP API** and a small **web UI**.
 
 ## Quickstart
@@ -38,6 +41,10 @@ pip install -e ".[llm]"
 
 medrag ingest data/sample_corpus
 medrag ask "Which vasopressor is first-line in septic shock?"
+
+# Spanish demo library (index kept separate so the English demo stays as it is)
+medrag --index .medrag/es.json ingest data/sample_corpus_es
+medrag --index .medrag/es.json ask "¿Cuál es el vasopresor de primera línea en el shock séptico?"
 medrag serve        # web UI at http://127.0.0.1:8000, API docs at /docs
 ```
 
@@ -156,6 +163,7 @@ organization: Your Hospital
 year: 2025
 evidence_level: rct            # optional, for research papers
 url: https://intranet.example/cap
+language: en                   # optional: en | es, detected from the text when left out
 ---
 
 # Management of Community-Acquired Pneumonia
@@ -249,7 +257,11 @@ If the Claude API call fails, the answer falls back to verbatim excerpts and say
 - **Confidence is uncalibrated.** See above.
 - **No conflict detection.** Disagreement between sources is left to the model to report; the
   score does not measure it.
-- **English only**, and the abbreviation list in `text.py` is short.
+- **English and Spanish only**, and lexical search does not cross languages: a Spanish
+  question matches Spanish documents. The Spanish stemmer is light (plurals, gender, the
+  infinitive ending), and both abbreviation lists in `text.py` are short. Confidence
+  rationale, warnings and the web UI are still in English; the answer text, the
+  no-evidence message and the disclaimer follow the question's language.
 - **Single process, in-memory search.** Suitable for a departmental library of thousands of
   passages, not millions.
 

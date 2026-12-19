@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .models import Chunk, DocType, SourceDocument
-from .text import split_sentences, word_count
+from .text import LANGUAGES, detect_language, split_sentences, word_count
 
 SUPPORTED_SUFFIXES = {".md", ".markdown", ".txt", ".pdf"}
 
@@ -229,6 +229,12 @@ def load_document(
     relative = path.relative_to(root) if root and path.is_relative_to(root) else Path(path.name)
     doc_id = _slugify(str(relative.with_suffix("")))
     year = int(meta["year"]) if meta.get("year", "").isdigit() else None
+    declared = (meta.get("language") or meta.get("lang") or "").strip().lower()[:2]
+    if declared in LANGUAGES:
+        language = declared
+    else:
+        sample = " ".join(text for section in sections for text, _ in section.units[:40])
+        language = detect_language(sample)
     document = SourceDocument(
         doc_id=doc_id,
         title=meta.get("title") or found_title or path.stem.replace("-", " ").replace("_", " ").title(),
@@ -239,6 +245,7 @@ def load_document(
         evidence_level=(meta.get("evidence_level") or "").lower().replace(" ", "_") or None,
         synthetic=meta.get("synthetic", "").lower() in {"true", "yes", "1"},
         path=relative.as_posix(),
+        language=language,
     )
 
     chunks: list[Chunk] = []

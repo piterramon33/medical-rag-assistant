@@ -28,6 +28,10 @@ jobs:
         run: |
           medrag ingest data/sample_corpus
           medrag ask "Which vasopressor is first-line in septic shock?"
+      - name: End-to-end smoke test in Spanish (offline, extractive mode)
+        run: |
+          medrag --index .medrag/es.json ingest data/sample_corpus_es
+          medrag --index .medrag/es.json ask "¿Cuál es el vasopresor de primera línea en el shock séptico?"
 
   core-install:
     # The Claude SDK is an optional extra: the offline path must work without it.

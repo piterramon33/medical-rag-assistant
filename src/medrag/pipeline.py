@@ -10,13 +10,24 @@ from . import confidence as scoring
 from .embeddings import Embedder, FastEmbedEmbedder
 from .generation import ClaudeGenerator, ExtractiveGenerator, GenerationError, Generator
 from .index import CorpusIndex
-from .models import Answer, Citation, DocType, GenerationResult, RetrievedChunk, Statement
+from .models import (
+    DISCLAIMERS, Answer, Citation, DocType, GenerationResult, RetrievedChunk, Statement,
+)
 from .retrieval import HybridRetriever
+from .text import surface_forms
 
 NO_EVIDENCE = (
     "The indexed sources do not contain enough evidence to answer this question. "
     "The closest passages are listed for reference only."
 )
+
+NO_EVIDENCE_BY_LANGUAGE = {
+    "en": NO_EVIDENCE,
+    "es": (
+        "Las fuentes indexadas no contienen evidencia suficiente para responder esta pregunta. "
+        "Los pasajes más cercanos se muestran solo como referencia."
+    ),
+}
 
 
 class MedicalRAG:
@@ -58,14 +69,19 @@ class MedicalRAG:
 
     def _abstain(
         self, question: str, retrieved: list[RetrievedChunk], reason: str, generator: str,
-        warnings: list[str] | None = None, explanation: str = NO_EVIDENCE,
+        warnings: list[str] | None = None, explanation: str | None = None,
+        result: GenerationResult | None = None, language: str = "en",
     ) -> Answer:
         return Answer(
             question=question,
-            statements=[Statement(text=explanation)],
+            language=language,
+            disclaimer=DISCLAIMERS.get(language, DISCLAIMERS["en"]),
+            statements=[Statement(text=explanation or NO_EVIDENCE_BY_LANGUAGE.get(language, NO_EVIDENCE))],
             confidence=scoring.insufficient(reason),
             abstained=True,
             generator=generator,
+            model=result.model if result else None,
+            usage=result.usage if result else {},
             warnings=warnings or [],
             retrieved=retrieved,
         )
@@ -82,17 +98,23 @@ class MedicalRAG:
         if not question:
             raise ValueError("The question is empty.")
 
+        language = self.retriever.query_language(question)
         retrieved = self.retriever.retrieve(
-            question, top_k or self.top_k, doc_types=doc_types, min_year=min_year
+            question, top_k or self.top_k, doc_types=doc_types, min_year=min_year,
+            language=language,
         )
-        weights = self.retriever.term_weights(question)
+        weights = self.retriever.term_weights(question, language)
+        display = surface_forms(question, language)
         if not self._has_evidence(retrieved):
             found = {term for item in retrieved for term in item.matched_terms}
             missing = [term for term in weights if term not in found]
             reason = "No indexed passage covers enough of the question."
             if missing:
-                reason += f" Not found in the library: {', '.join(missing)}."
-            return self._abstain(question, retrieved, reason, self.generator.name)
+                words = ", ".join(display.get(term, term) for term in missing)
+                reason += f" Not found in the library: {words}."
+            return self._abstain(
+                question, retrieved, reason, self.generator.name, language=language
+            )
 
         warnings: list[str] = []
         try:
@@ -113,7 +135,8 @@ class MedicalRAG:
                 else "The generated answer had no valid citations and was withheld."
             )
             return self._abstain(
-                question, retrieved, reason, result.generator, warnings, explanation or NO_EVIDENCE
+                question, retrieved, reason, result.generator, warnings,
+                explanation or None, result, language,
             )
 
         # Warn only when a question term appears nowhere in the cited documents. A passage
@@ -126,7 +149,8 @@ class MedicalRAG:
         ]
         if uncovered:
             warnings.append(
-                f"The cited sources do not mention: {', '.join(uncovered)}. "
+                "The cited sources do not mention: "
+                f"{', '.join(display.get(term, term) for term in uncovered)}. "
                 "Check that the answer addresses your whole question."
             )
         if any(c.synthetic for c in citations):
@@ -135,6 +159,8 @@ class MedicalRAG:
             )
         return Answer(
             question=question,
+            language=language,
+            disclaimer=DISCLAIMERS.get(language, DISCLAIMERS["en"]),
             statements=statements,
             citations=citations,
             confidence=scoring.score_answer(
@@ -142,9 +168,12 @@ class MedicalRAG:
                 cited,
                 weights,
                 extractive=result.generator == ExtractiveGenerator.name,
+                display=display,
                 current_year=self.current_year,
             ),
             generator=result.generator,
+            model=result.model,
+            usage=result.usage,
             warnings=warnings,
             retrieved=retrieved,
         )
