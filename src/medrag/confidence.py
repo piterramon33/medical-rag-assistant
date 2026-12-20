@@ -87,6 +87,7 @@ def score_answer(
     term_weights: dict[str, float],
     *,
     extractive: bool = False,
+    display: dict[str, str] | None = None,
     current_year: int | None = None,
 ) -> Confidence:
     """Score an answer given its statements and the retrieved chunks it cites."""
@@ -104,7 +105,8 @@ def score_answer(
     rationale.append(
         f"Cited passages contain {len(term_weights) - len(missing)} of {len(term_weights)} "
         "key question terms"
-        + (f" (not found: {', '.join(missing)})." if missing else ".")
+        + (f" (not found: {', '.join((display or {}).get(t, t) for t in missing)})."
+           if missing else ".")
     )
     similarities = [i.dense_similarity for i in cited if i.dense_similarity is not None]
     if similarities:

@@ -23,6 +23,9 @@ the passage that supports it, and every answer carries a confidence score you ca
 - **Scores confidence** from four measurable signals, shown with the answer.
 - **Abstains** when the library does not cover the question, and says which terms it could
   not find.
+- **Works in English and Spanish.** Each document and each question is read in its own
+  language, with accent folding, a Spanish stemmer and Spanish clinical abbreviations
+  (`HTA`, `DM2`, `PAM`, `ERC`, ...). See [Languages](#languages).
 - Ships a **CLI**, an **HTTP API** and a small **web UI**.
 
 ## Quickstart
@@ -38,6 +41,10 @@ pip install -e ".[llm]"
 
 medrag ingest data/sample_corpus
 medrag ask "Which vasopressor is first-line in septic shock?"
+
+# Spanish demo library (index kept separate so the English demo stays as it is)
+medrag --index .medrag/es.json ingest data/sample_corpus_es
+medrag --index .medrag/es.json ask "¿Cuál es el vasopresor de primera línea en el shock séptico?"
 medrag serve        # web UI at http://127.0.0.1:8000, API docs at /docs
 ```
 
@@ -104,7 +111,10 @@ flowchart LR
    searches `hypertension`). At most three passages per document are returned, so one long
    document cannot crowd out a second source.
 3. **Evidence gate** (`pipeline.py`). If no passage covers at least 35% of the question's
-   weighted terms, the pipeline abstains before any text is generated.
+   weighted terms, the pipeline abstains before any text is generated. In extractive mode it
+   also abstains when at least half of that weight is on words no indexed document contains:
+   "first-line treatment for epilepsy" must not be answered with another disease's
+   first-line treatment.
 4. **Generation** (`generation.py`). Each passage is sent to Claude as a separate document
    with citations enabled. The model is told to use only those passages, to flag conflicts
    between sources, and to reply `INSUFFICIENT EVIDENCE` when they fall short. In extractive
@@ -143,6 +153,56 @@ because no model has checked that the excerpts answer the question.
 These weights and thresholds are starting points. Before relying on the labels, run a set of
 questions with known answers from your own library and adjust them in `confidence.py`.
 
+## Languages
+
+English and Spanish are supported. Each document is read in its own language, taken from
+`language:` in its front matter or detected from its text, and each question is read in the
+language it is written in. Text is accent-folded ("presión" = "presion"), then normalized
+with that language's rules: English folds plurals; Spanish uses a light stemmer for plurals,
+gender and the infinitive ending ("antibióticos" = "antibiótico", "controlar" = "controle").
+Spanish clinical abbreviations are spelled out at query time (`HTA`, `PA`, `PAM`, `DM2`,
+`ERC`, `IC`, `EPOC`, `ATB`, `IECA`, ...). An abbreviation the library itself uses counts as
+one idea, matched by either its short or its long form. Claude answers in the question's language, and the
+no-evidence message and the disclaimer follow it.
+
+Measured offline (extractive mode) with
+[rag-evaluation-dashboard](https://github.com/piterramon33/rag-evaluation-dashboard) on the
+Spanish demo library and its 38-question golden set (`eval/golden_set_es.jsonl`), before and
+after Spanish support:
+
+| Spanish golden set | Before | After |
+|---|---|---|
+| Answerable questions answered | 59.4% | **84.4%** |
+| Questions passed (gold passage + key facts) | 50.0% | **73.7%** |
+| Key facts stated | 42.2% | **70.3%** |
+| Abstention accuracy | 65.8% | **86.8%** |
+| Abbreviation questions passed | 16.7% | **100.0%** |
+| Unanswerable questions refused | 100.0% | 100.0% |
+| Recall @5 | 93.8% | 93.8% |
+| Recall @3 | 89.1% | 85.9% |
+
+On that project's English golden set (81 questions), questions passed went from 64.2% to
+65.4% and out-of-scope questions refused from 60% to 70%; retrieval is unchanged (recall@5
+92.3%, MRR 83.0%) and no question that passed before fails now. Both sets are small and were
+written alongside the demo documents, so read the numbers as a regression check, not as
+accuracy on real clinical questions.
+
+The cost is a stricter offline mode: two English questions and one Spanish question that are
+covered by the library are now refused because at least half of their wording appears nowhere
+in it. All three were previously answered with sentences that did not answer them. One
+Spanish question still regresses: asked which diabetes drugs risk hypoglycaemia, extractive
+mode quotes a related sentence that does not name them.
+
+To reproduce, clone rag-evaluation-dashboard beside this repository. Do not `pip install` it
+in the same environment: it bundles its own copy of `medrag`. Put this repository's `src`
+first on the path instead (on Windows, separate the two with `;`):
+
+```bash
+export PYTHONPATH=src:../rag-evaluation-dashboard/src
+python -m rageval.cli validate --golden eval/golden_set_es.jsonl --corpus data/sample_corpus_es
+python -m rageval.cli run --golden eval/golden_set_es.jsonl --set corpus=data/sample_corpus_es
+```
+
 ## Adding your own documents
 
 Put files in a folder and run `medrag ingest <folder>`. Markdown and text files can open
@@ -156,6 +216,7 @@ organization: Your Hospital
 year: 2025
 evidence_level: rct            # optional, for research papers
 url: https://intranet.example/cap
+language: en                   # optional: en | es, detected from the text when left out
 ---
 
 # Management of Community-Acquired Pneumonia
@@ -249,7 +310,11 @@ If the Claude API call fails, the answer falls back to verbatim excerpts and say
 - **Confidence is uncalibrated.** See above.
 - **No conflict detection.** Disagreement between sources is left to the model to report; the
   score does not measure it.
-- **English only**, and the abbreviation list in `text.py` is short.
+- **English and Spanish only**, and lexical search does not cross languages: a Spanish
+  question matches Spanish documents. The Spanish stemmer is light (plurals, gender, the
+  infinitive ending), and both abbreviation lists in `text.py` are short. Confidence
+  rationale, warnings and the web UI are still in English; the answer text, the
+  no-evidence message and the disclaimer follow the question's language.
 - **Single process, in-memory search.** Suitable for a departmental library of thousands of
   passages, not millions.
 

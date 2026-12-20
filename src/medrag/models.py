@@ -28,6 +28,8 @@ class SourceDocument(BaseModel):
     # True for demo content written to exercise the software rather than real evidence.
     synthetic: bool = False
     path: str | None = None
+    # "en" or "es": decides which stopwords, stemmer and abbreviations apply to its text.
+    language: str = "en"
 
 
 class Chunk(BaseModel):
@@ -72,6 +74,9 @@ class GenerationResult(BaseModel):
     generator: str
     abstained: bool = False
     warnings: list[str] = Field(default_factory=list)
+    # The model that actually served the request and the tokens it billed, when a model ran.
+    model: str | None = None
+    usage: dict[str, int] = Field(default_factory=dict)
 
 
 class Citation(BaseModel):
@@ -109,15 +114,30 @@ DISCLAIMER = (
     "acting on it."
 )
 
+DISCLAIMERS = {
+    "en": DISCLAIMER,
+    "es": (
+        "Apoyo a la decisión para profesionales de la salud. No es un dispositivo médico ni "
+        "reemplaza el juicio clínico. Verifique cada afirmación en la fuente citada antes de "
+        "actuar."
+    ),
+}
+
 
 class Answer(BaseModel):
     question: str
+    # Language the question was read in ("en" or "es"); the answer's fixed texts follow it.
+    language: str = "en"
     disclaimer: str = DISCLAIMER
     statements: list[Statement] = Field(default_factory=list)
     citations: list[Citation] = Field(default_factory=list)
     confidence: Confidence
     abstained: bool = False
     generator: str
+    # Set when a language model produced (or declined to produce) the answer: the model id the
+    # API reported and its token usage. Empty in extractive mode.
+    model: str | None = None
+    usage: dict[str, int] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     retrieved: list[RetrievedChunk] = Field(default_factory=list)
 

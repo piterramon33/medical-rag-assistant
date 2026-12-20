@@ -10,13 +10,24 @@ from . import confidence as scoring
 from .embeddings import Embedder, FastEmbedEmbedder
 from .generation import ClaudeGenerator, ExtractiveGenerator, GenerationError, Generator
 from .index import CorpusIndex
-from .models import Answer, Citation, DocType, GenerationResult, RetrievedChunk, Statement
+from .models import (
+    DISCLAIMERS, Answer, Citation, DocType, GenerationResult, RetrievedChunk, Statement,
+)
 from .retrieval import HybridRetriever
+from .text import surface_forms
 
 NO_EVIDENCE = (
     "The indexed sources do not contain enough evidence to answer this question. "
     "The closest passages are listed for reference only."
 )
+
+NO_EVIDENCE_BY_LANGUAGE = {
+    "en": NO_EVIDENCE,
+    "es": (
+        "Las fuentes indexadas no contienen evidencia suficiente para responder esta pregunta. "
+        "Los pasajes más cercanos se muestran solo como referencia."
+    ),
+}
 
 
 class MedicalRAG:
@@ -37,6 +48,7 @@ class MedicalRAG:
         top_k: int = 6,
         min_query_coverage: float = 0.35,
         min_dense_similarity: float = 0.6,
+        max_unknown_share: float = 0.5,
         fallback_to_extractive: bool = True,
         current_year: int | None = None,
     ) -> None:
@@ -46,26 +58,41 @@ class MedicalRAG:
         self.top_k = top_k
         self.min_query_coverage = min_query_coverage
         self.min_dense_similarity = min_dense_similarity
+        self.max_unknown_share = max_unknown_share
         self.fallback_to_extractive = fallback_to_extractive
         self.current_year = current_year
 
-    def _has_evidence(self, retrieved: list[RetrievedChunk]) -> bool:
+    def _has_evidence(
+        self, retrieved: list[RetrievedChunk], weights: dict[str, float], *, extractive: bool
+    ) -> bool:
+        # When half of what was asked appears nowhere in the library, matches on the other
+        # half are about something else ("first-line treatment" of a different disease).
+        # Only excerpts need this rule: a model reads the passages and judges that itself,
+        # and can answer a question that is merely worded differently from its source.
+        known = not extractive or (
+            self.retriever.unknown_share(weights) < self.max_unknown_share
+        )
         return any(
-            item.query_coverage >= self.min_query_coverage
+            (known and item.query_coverage >= self.min_query_coverage)
             or (item.dense_similarity or 0.0) >= self.min_dense_similarity
             for item in retrieved
         )
 
     def _abstain(
         self, question: str, retrieved: list[RetrievedChunk], reason: str, generator: str,
-        warnings: list[str] | None = None, explanation: str = NO_EVIDENCE,
+        warnings: list[str] | None = None, explanation: str | None = None,
+        result: GenerationResult | None = None, language: str = "en",
     ) -> Answer:
         return Answer(
             question=question,
-            statements=[Statement(text=explanation)],
+            language=language,
+            disclaimer=DISCLAIMERS.get(language, DISCLAIMERS["en"]),
+            statements=[Statement(text=explanation or NO_EVIDENCE_BY_LANGUAGE.get(language, NO_EVIDENCE))],
             confidence=scoring.insufficient(reason),
             abstained=True,
             generator=generator,
+            model=result.model if result else None,
+            usage=result.usage if result else {},
             warnings=warnings or [],
             retrieved=retrieved,
         )
@@ -82,24 +109,38 @@ class MedicalRAG:
         if not question:
             raise ValueError("The question is empty.")
 
+        language = self.retriever.query_language(question)
         retrieved = self.retriever.retrieve(
-            question, top_k or self.top_k, doc_types=doc_types, min_year=min_year
+            question, top_k or self.top_k, doc_types=doc_types, min_year=min_year,
+            language=language,
         )
-        weights = self.retriever.term_weights(question)
-        if not self._has_evidence(retrieved):
+        weights = self.retriever.term_weights(question, language)
+        display = surface_forms(question, language)
+        warnings: list[str] = []
+
+        def refuse(generator: str) -> Answer:
             found = {term for item in retrieved for term in item.matched_terms}
             missing = [term for term in weights if term not in found]
             reason = "No indexed passage covers enough of the question."
             if missing:
-                reason += f" Not found in the library: {', '.join(missing)}."
-            return self._abstain(question, retrieved, reason, self.generator.name)
+                words = ", ".join(display.get(term, term) for term in missing)
+                reason += f" Not found in the library: {words}."
+            return self._abstain(
+                question, retrieved, reason, generator, warnings, language=language
+            )
 
-        warnings: list[str] = []
+        extractive = isinstance(self.generator, ExtractiveGenerator)
+        if not self._has_evidence(retrieved, weights, extractive=extractive):
+            return refuse(self.generator.name)
+
         try:
             result = self.generator.generate(question, retrieved, weights)
         except GenerationError as exc:
             if not self.fallback_to_extractive or isinstance(self.generator, ExtractiveGenerator):
                 raise
+            if not self._has_evidence(retrieved, weights, extractive=True):
+                warnings.append(str(exc))
+                return refuse(ExtractiveGenerator.name)
             warnings.append(f"{exc} Showing verbatim excerpts instead of a synthesized answer.")
             result = ExtractiveGenerator().generate(question, retrieved, weights)
         warnings.extend(result.warnings)
@@ -113,20 +154,24 @@ class MedicalRAG:
                 else "The generated answer had no valid citations and was withheld."
             )
             return self._abstain(
-                question, retrieved, reason, result.generator, warnings, explanation or NO_EVIDENCE
+                question, retrieved, reason, result.generator, warnings,
+                explanation or None, result, language,
             )
 
         # Warn only when a question term appears nowhere in the cited documents. A passage
         # need not repeat a term its own document establishes elsewhere (e.g. in its scope).
         cited_documents = {item.document.doc_id for item in cited}
+        covered = {term for item in cited for term in item.matched_terms}
         uncovered = [
             term
             for term in weights
-            if not any(self.retriever.document_mentions(d, term) for d in cited_documents)
+            if term not in covered
+            and not any(self.retriever.document_mentions(d, term) for d in cited_documents)
         ]
         if uncovered:
             warnings.append(
-                f"The cited sources do not mention: {', '.join(uncovered)}. "
+                "The cited sources do not mention: "
+                f"{', '.join(display.get(term, term) for term in uncovered)}. "
                 "Check that the answer addresses your whole question."
             )
         if any(c.synthetic for c in citations):
@@ -135,6 +180,8 @@ class MedicalRAG:
             )
         return Answer(
             question=question,
+            language=language,
+            disclaimer=DISCLAIMERS.get(language, DISCLAIMERS["en"]),
             statements=statements,
             citations=citations,
             confidence=scoring.score_answer(
@@ -142,9 +189,12 @@ class MedicalRAG:
                 cited,
                 weights,
                 extractive=result.generator == ExtractiveGenerator.name,
+                display=display,
                 current_year=self.current_year,
             ),
             generator=result.generator,
+            model=result.model,
+            usage=result.usage,
             warnings=warnings,
             retrieved=retrieved,
         )

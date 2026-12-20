@@ -14,7 +14,9 @@ from pathlib import Path
 from .embeddings import Embedder
 from .index import CorpusIndex
 from .models import DocType, RetrievedChunk
-from .text import abbreviations_in, query_terms, tokenize
+from .text import (
+    ENGLISH, abbreviations_in, detect_language, long_forms, mentions, query_terms, tokenize,
+)
 
 
 class BM25Index:
@@ -133,12 +135,17 @@ class HybridRetriever:
         document_terms: dict[str, set[str]] = defaultdict(set)
         for chunk in index.chunks:
             document = index.documents[chunk.doc_id]
-            tokens = tokenize(chunk.text)
-            tokens += tokenize(chunk.section or "") + tokenize(document.title)
+            language = document.language
+            tokens = tokenize(chunk.text, language=language)
+            tokens += tokenize(chunk.section or "", language=language)
+            tokens += tokenize(document.title, language=language)
             token_lists.append(tokens)
             self._token_sets.append(frozenset(tokens))
             document_terms[chunk.doc_id].update(tokens)
         self.bm25 = BM25Index(token_lists)
+        # A question that gives no language signal is read in the library's main language.
+        languages = Counter(d.language for d in index.documents.values())
+        self.default_language = languages.most_common(1)[0][0] if languages else ENGLISH
         # In how many source documents each term appears. Chunk-level frequency would
         # make a term look common just because one long document is about it.
         self._document_terms = document_terms
@@ -152,18 +159,31 @@ class HybridRetriever:
             else None
         )
 
-    def term_weights(self, query: str) -> dict[str, float]:
+    def query_language(self, query: str) -> str:
+        """The language a question is read in: detected, else the library's main language."""
+        return detect_language(query, default=self.default_language)
+
+    def term_weights(self, query: str, language: str | None = None) -> dict[str, float]:
         """How much each content term of the query matters when judging coverage.
 
         Weights are inverse document frequencies over source documents, so the term
         that names the condition outweighs words like "treatment". A term the corpus
         never uses is weighted like its rarest known term: enough to pull coverage
         down, not enough for one unusual word to outweigh every match. An abbreviation
-        that was spelled out and is itself absent from the corpus is not counted.
+        that was spelled out and is itself absent from the corpus is not counted. One the
+        corpus does use stands for its long form, so a single abbreviation counts as one
+        idea instead of outvoting the rest of the question with four or five words.
         """
-        spelled_out = abbreviations_in(query)
+        language = language or self.query_language(query)
+        spelled_out = abbreviations_in(query, language)
+        typed = set(tokenize(query, language=language))
+        implied: set[str] = set()
+        for terms in self._known_long_forms(query, language).values():
+            implied |= terms - typed
         weights: dict[str, float] = {}
-        for term in query_terms(query):
+        for term in query_terms(query, language):
+            if term in implied:
+                continue
             frequency = self._document_frequency.get(term, 0)
             if frequency == 0 and term in spelled_out:
                 continue
@@ -172,6 +192,17 @@ class HybridRetriever:
                 1.0 + (self._document_count - frequency + 0.5) / (frequency + 0.5)
             )
         return weights
+
+    def _known_long_forms(self, query: str, language: str) -> dict[str, frozenset[str]]:
+        """Long forms of the query's abbreviations that the corpus itself uses."""
+        forms = long_forms(query, language)
+        return {abbr: terms for abbr, terms in forms.items() if self._document_frequency[abbr]}
+
+    def unknown_share(self, weights: dict[str, float]) -> float:
+        """Share of the question's weight on terms that no indexed document contains."""
+        total = sum(weights.values())
+        unknown = sum(w for term, w in weights.items() if not self._document_frequency[term])
+        return unknown / total if total else 1.0
 
     def document_mentions(self, doc_id: str, term: str) -> bool:
         """Whether a (normalized) term appears anywhere in the given source document."""
@@ -196,15 +227,26 @@ class HybridRetriever:
         min_year: int | None = None,
         candidates: int = 30,
         max_per_document: int = 3,
+        language: str | None = None,
     ) -> list[RetrievedChunk]:
-        weights = self.term_weights(query)
+        language = language or self.query_language(query)
+        weights = self.term_weights(query, language)
         if not self.index.chunks or not weights:
             return []
         allowed = self._allowed(set(doc_types) if doc_types else None, min_year)
         total_weight = sum(weights.values()) or 1.0
         max_lexical = self.bm25.max_score(weights) or 1.0
 
-        lexical = {i: s for i, s in self.bm25.scores(weights).items() if allowed[i] and s > 0}
+        scores = self.bm25.scores(weights)
+        forms = self._known_long_forms(query, language)
+        for abbreviation, terms in forms.items():
+            # A passage that spells the abbreviation out is as relevant as one that uses it,
+            # so its long form is worth at most what the abbreviation would have been.
+            scale = self.bm25.max_score([abbreviation]) / (self.bm25.max_score(terms) or 1.0)
+            for i, score in self.bm25.scores(terms).items():
+                if abbreviation not in self._token_sets[i]:
+                    scores[i] += score * min(1.0, scale)
+        lexical = {i: s for i, s in scores.items() if allowed[i] and s > 0}
         rankings = [sorted(lexical, key=lexical.__getitem__, reverse=True)[:candidates]]
 
         similarities: list[float] | None = None
@@ -229,7 +271,8 @@ class HybridRetriever:
             if per_document[chunk.doc_id] >= max_per_document:
                 continue
             per_document[chunk.doc_id] += 1
-            matched = [term for term in weights if term in self._token_sets[position]]
+            tokens = self._token_sets[position]
+            matched = [term for term in weights if mentions(term, tokens, forms)]
             results.append(
                 RetrievedChunk(
                     chunk=chunk,
