@@ -16,7 +16,9 @@ from typing import Any, Protocol
 
 from .confidence import document_quality
 from .models import DraftStatement, GenerationResult, RetrievedChunk
-from .text import detect_language, query_terms, split_sentences, tokenize, word_count
+from .text import (
+    detect_language, long_forms, mentions, query_terms, split_sentences, tokenize, word_count,
+)
 
 try:  # Optional dependency: only the Claude generator needs it.
     import anthropic
@@ -128,12 +130,14 @@ class ExtractiveGenerator:
 
         candidates: list[tuple[float, int, int, str, str]] = []
         for rank, item in eligible:
+            forms = long_forms(question, item.document.language)
             for position, sentence in enumerate(_chunk_sentences(item.chunk.text)):
                 tokens = set(tokenize(sentence, language=item.document.language))
-                score = sum(w for term, w in weights.items() if term in tokens) / total
+                present = {term for term in weights if mentions(term, tokens, forms)}
+                score = sum(weights[term] for term in present) / total
                 if score < self.min_sentence_match or word_count(sentence) < 5:
                     continue
-                if subject and not subject & tokens:
+                if subject and not subject & present:
                     continue
                 candidates.append((score, rank, position, sentence, item.chunk.chunk_id))
 

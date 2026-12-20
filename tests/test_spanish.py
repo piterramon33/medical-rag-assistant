@@ -133,3 +133,47 @@ def test_mixed_library_reads_each_question_in_its_language():
     english = rag.ask("Which vasopressor is first-line in septic shock?")
     assert english.citations[0].doc_id == "sepsis-initial-management-protocol"
     assert english.language == "en"
+
+
+def test_abbreviation_the_library_uses_counts_as_one_idea(es_index: CorpusIndex, es_rag: MedicalRAG):
+    weights = HybridRetriever(es_index).term_weights("¿Se puede combinar un IECA con un ARA II?")
+    assert "ieca" in weights
+    assert "enzim" not in weights and "angiotensin" not in weights  # implied by "ieca"
+
+    assert "No combine un IECA con un ARA II." in es_rag.ask(
+        "¿Se puede combinar un IECA con un ARA II?"
+    ).text()
+    assert "1 y 2 semanas" in es_rag.ask(
+        "¿Cuándo se controla la creatinina tras iniciar un IECA?"
+    ).text()
+
+
+def test_abbreviation_finds_documents_that_only_spell_it_out(tmp_path: Path):
+    (tmp_path / "a.md").write_text(
+        "---\nlanguage: es\n---\n# Nota A\n\nEl IECA se suspende en caso de angioedema.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "b.md").write_text(
+        "---\nlanguage: es\n---\n# Nota B\n\nEl inhibidor de la enzima convertidora de "
+        "angiotensina puede causar tos seca.\n",
+        encoding="utf-8",
+    )
+    corpus = CorpusIndex()
+    corpus.ingest(tmp_path)
+    answer = MedicalRAG(corpus, current_year=2026).ask("¿El IECA puede causar tos?")
+    assert "tos seca" in answer.text()
+    assert not any("ieca" in warning.lower() for warning in answer.warnings)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "¿Qué vacunas se recomiendan en los adultos mayores?",
+        "¿Cómo se trata la depresión en adultos?",
+        "¿Cuál es el tratamiento de primera línea de la epilepsia?",
+    ],
+)
+def test_question_about_a_topic_the_library_never_mentions_is_refused(
+    es_rag: MedicalRAG, question: str
+):
+    assert es_rag.ask(question).abstained

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Collection
 
 ENGLISH = "en"
 SPANISH = "es"
@@ -213,6 +214,24 @@ def abbreviations_in(query: str, language: str = ENGLISH) -> set[str]:
     """Normalized abbreviation tokens in the query that ``expand_query`` spelled out."""
     table = _ABBREVIATIONS_BY_LANGUAGE.get(language, ABBREVIATIONS)
     return {_normalize(t, language) for t in _TOKEN_RE.findall(fold(query)) if t in table}
+
+
+def long_forms(query: str, language: str = ENGLISH) -> dict[str, frozenset[str]]:
+    """Each abbreviation in the query mapped to the normalized terms of its long form."""
+    table = _ABBREVIATIONS_BY_LANGUAGE.get(language, ABBREVIATIONS)
+    forms: dict[str, frozenset[str]] = {}
+    for word in _TOKEN_RE.findall(fold(query)):
+        if word in table:
+            abbreviation = _normalize(word, language)
+            terms = frozenset(tokenize(table[word], language=language)) - {abbreviation}
+            if terms:
+                forms[abbreviation] = terms
+    return forms
+
+
+def mentions(term: str, tokens: Collection[str], forms: dict[str, frozenset[str]]) -> bool:
+    """Whether tokens contain a term, or the complete long form of an abbreviation."""
+    return term in tokens or (term in forms and forms[term].issubset(tokens))
 
 
 def query_terms(query: str, language: str = ENGLISH) -> list[str]:

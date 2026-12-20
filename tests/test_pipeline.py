@@ -62,6 +62,25 @@ def test_out_of_scope_question_abstains_and_names_the_gap(rag: MedicalRAG):
     assert "malaria" in answer.confidence.rationale[0]
 
 
+def test_generic_words_do_not_answer_for_an_unknown_condition(rag: MedicalRAG):
+    # "first-line treatment" matches several documents; "epilepsy" appears in none.
+    answer = rag.ask("What is first-line treatment for epilepsy?")
+    assert answer.abstained and "epilepsy" in answer.confidence.rationale[0]
+
+
+def test_unknown_condition_rule_leaves_relevance_to_the_model_but_covers_its_fallback(
+    index: CorpusIndex,
+):
+    question = "What is first-line treatment for epilepsy?"
+    model = ScriptedGenerator([("INSUFFICIENT EVIDENCE\nNothing on epilepsy.", [])], True)
+    assert "Nothing on epilepsy." in MedicalRAG(index, model).ask(question).text()
+
+    failing = ScriptedGenerator([], error=GenerationError("Claude API rate limit reached."))
+    answer = MedicalRAG(index, failing).ask(question)
+    assert answer.abstained and answer.generator == "extractive"
+    assert answer.warnings == ["Claude API rate limit reached."]
+
+
 def test_question_with_filler_words_is_still_answered(rag: MedicalRAG):
     answer = rag.ask("How quickly should antibiotics be given in septic shock?")
     assert not answer.abstained

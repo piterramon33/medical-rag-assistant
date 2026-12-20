@@ -111,7 +111,10 @@ flowchart LR
    searches `hypertension`). At most three passages per document are returned, so one long
    document cannot crowd out a second source.
 3. **Evidence gate** (`pipeline.py`). If no passage covers at least 35% of the question's
-   weighted terms, the pipeline abstains before any text is generated.
+   weighted terms, the pipeline abstains before any text is generated. In extractive mode it
+   also abstains when at least half of that weight is on words no indexed document contains:
+   "first-line treatment for epilepsy" must not be answered with another disease's
+   first-line treatment.
 4. **Generation** (`generation.py`). Each passage is sent to Claude as a separate document
    with citations enabled. The model is told to use only those passages, to flag conflicts
    between sources, and to reply `INSUFFICIENT EVIDENCE` when they fall short. In extractive
@@ -158,7 +161,8 @@ language it is written in. Text is accent-folded ("presión" = "presion"), then 
 with that language's rules: English folds plurals; Spanish uses a light stemmer for plurals,
 gender and the infinitive ending ("antibióticos" = "antibiótico", "controlar" = "controle").
 Spanish clinical abbreviations are spelled out at query time (`HTA`, `PA`, `PAM`, `DM2`,
-`ERC`, `IC`, `EPOC`, `ATB`, `IECA`, ...). Claude answers in the question's language, and the
+`ERC`, `IC`, `EPOC`, `ATB`, `IECA`, ...). An abbreviation the library itself uses counts as
+one idea, matched by either its short or its long form. Claude answers in the question's language, and the
 no-evidence message and the disclaimer follow it.
 
 Measured offline (extractive mode) with
@@ -168,26 +172,26 @@ after Spanish support:
 
 | Spanish golden set | Before | After |
 |---|---|---|
-| Answerable questions answered | 59.4% | **87.5%** |
-| Questions passed (gold passage + key facts) | 50.0% | **65.8%** |
-| Key facts stated | 42.2% | **64.1%** |
+| Answerable questions answered | 59.4% | **84.4%** |
+| Questions passed (gold passage + key facts) | 50.0% | **73.7%** |
+| Key facts stated | 42.2% | **70.3%** |
 | Abstention accuracy | 65.8% | **86.8%** |
-| Abbreviation questions passed | 16.7% | **83.3%** |
-| Unanswerable questions refused | 100.0% | 83.3% |
+| Abbreviation questions passed | 16.7% | **100.0%** |
+| Unanswerable questions refused | 100.0% | 100.0% |
 | Recall @5 | 93.8% | 93.8% |
 | Recall @3 | 89.1% | 85.9% |
 
-On that project's English golden set (81 questions) nothing moved: every answer and every
-retrieved passage is identical before and after (recall@5 92.3%, MRR 83.0%, 64.2% passed).
-Both sets are small and were written alongside the demo documents, so read the numbers as a
-regression check, not as accuracy on real clinical questions.
+On that project's English golden set (81 questions), questions passed went from 64.2% to
+65.4% and out-of-scope questions refused from 60% to 70%; retrieval is unchanged (recall@5
+92.3%, MRR 83.0%) and no question that passed before fails now. Both sets are small and were
+written alongside the demo documents, so read the numbers as a regression check, not as
+accuracy on real clinical questions.
 
-Ten Spanish questions were fixed and four regressed. Two regressions come from abbreviation
-expansion weighing too much: `IECA` spells out to four extra search terms that pull excerpt selection
-toward the first-line drug paragraph. One is an out-of-scope question ("vacunas en adultos
-mayores") that is answered because "mayores" matches "mayor mortalidad" while "vacunas"
-appears nowhere. One is an extractive-mode limit: it quotes a related sentence that does not
-name the drugs asked about.
+The cost is a stricter offline mode: two English questions and one Spanish question that are
+covered by the library are now refused because at least half of their wording appears nowhere
+in it. All three were previously answered with sentences that did not answer them. One
+Spanish question still regresses: asked which diabetes drugs risk hypoglycaemia, extractive
+mode quotes a related sentence that does not name them.
 
 To reproduce, clone rag-evaluation-dashboard beside this repository. Do not `pip install` it
 in the same environment: it bundles its own copy of `medrag`. Put this repository's `src`
