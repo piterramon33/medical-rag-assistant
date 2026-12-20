@@ -178,3 +178,10 @@ def test_build_generator_selection(monkeypatch):
     assert build_generator("extractive").name == "extractive"
     with pytest.raises(ValueError):
         build_generator("gpt")
+
+
+def test_uncovered_words_warning_is_left_to_the_model_in_claude_mode(index: CorpusIndex):
+    question = "What is the blood pressure target in hypertension with gout?"
+    model = MedicalRAG(index, ScriptedGenerator([("Below 130/80 mmHg.", [0])]))
+    assert not any("do not mention" in w for w in model.ask(question).warnings)
+    assert any("do not mention: gout" in w for w in MedicalRAG(index).ask(question).warnings)

@@ -161,3 +161,16 @@ def test_claude_api_errors_become_generation_errors(retrieved):
     client = FakeClient(error=anthropic.AuthenticationError("bad key", response=response, body=None))
     with pytest.raises(GenerationError, match="credentials were rejected"):
         ClaudeGenerator(client=client).generate(QUESTION, retrieved)
+
+
+def test_claude_abstention_marker_is_not_shown_to_the_reader(retrieved):
+    client = FakeClient([text_block("INSUFFICIENT EVIDENCE\n\nNo passage covers epilepsy.")])
+    result = ClaudeGenerator(client=client).generate(QUESTION, retrieved)
+    assert result.abstained
+    assert "".join(s.text for s in result.statements) == "No passage covers epilepsy."
+
+
+def test_prompt_keeps_gaps_to_the_question_and_passages():
+    from medrag.generation import SYSTEM_PROMPT
+
+    assert "do not bring in drugs, tests or conditions" in SYSTEM_PROMPT

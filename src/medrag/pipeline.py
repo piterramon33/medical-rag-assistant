@@ -168,7 +168,9 @@ class MedicalRAG:
             if term not in covered
             and not any(self.retriever.document_mentions(d, term) for d in cited_documents)
         ]
-        if uncovered:
+        # A model is asked to name what the passages leave out, in context; this word-level
+        # check would only flag the question's own wording ("reviewed", "together").
+        if uncovered and result.generator == ExtractiveGenerator.name:
             warnings.append(
                 "The cited sources do not mention: "
                 f"{', '.join(display.get(term, term) for term in uncovered)}. "

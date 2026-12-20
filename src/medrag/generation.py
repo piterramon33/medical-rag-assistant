@@ -42,8 +42,10 @@ source states them.
 
 When sources disagree, or differ in strength (a guideline recommendation versus a single \
 trial, a recent document versus an older one), say so plainly rather than merging them into \
-one statement. Name material gaps: populations, settings or parts of the question the \
-passages do not cover.
+one statement. Name gaps only where they matter to this question (a population, setting or \
+part of the question the passages do not cover), in a sentence or two. Describe them in the \
+question's and the passages' own terms: do not bring in drugs, tests or conditions that neither \
+mentions, even as examples of what is missing.
 
 If the passages do not contain enough to answer the question, begin your reply with the exact \
 line INSUFFICIENT EVIDENCE (in English, whatever language you answer in) and then say in a \
@@ -312,6 +314,15 @@ class ClaudeGenerator:
 
         full_text = "".join(s.text for s in statements).lstrip()
         abstained = full_text.upper().startswith(INSUFFICIENT_MARKER)
+        if abstained:
+            # The marker is a signal to this code, not text for the reader.
+            for statement in statements:
+                text = statement.text.lstrip()
+                if text:
+                    rest = text[len(INSUFFICIENT_MARKER):].lstrip(" :.-\n")
+                    statement.text = rest
+                    break
+            statements = [s for s in statements if s.text.strip() or s.chunk_ids]
         return GenerationResult(
             statements=statements,
             generator=self.name,

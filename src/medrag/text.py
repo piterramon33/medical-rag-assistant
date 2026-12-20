@@ -203,7 +203,7 @@ SPANISH_QUERY_FILLER = frozenset(
     evidencia paciente pacientes adulto adultos rapido rapidamente pronto frecuencia mucho
     muchos mucha muchas cuanto cuanta cuantos cuantas normalmente generalmente usualmente
     necesita necesario usar usa usan uso utiliza utilizar obtener hacer hace hacen tomar dar
-    da dan debe deben deberia deberian puede pueden puedo conviene ofrece ofrecer hay que
+    da dan dice dicen decir debe deben deberia deberian puede pueden puedo conviene ofrece ofrecer hay que
     """.split()
 )
 
